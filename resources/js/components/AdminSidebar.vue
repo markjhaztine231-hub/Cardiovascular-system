@@ -198,6 +198,7 @@
 <script setup lang="ts">
 import { Link, usePage } from '@inertiajs/vue3';
 import {
+    FlaskConical,
     HeartPulse,
     LayoutDashboard,
     LogOut,
@@ -245,6 +246,11 @@ const workspaceNav = [
         label: 'Create account',
         href: '/admin/create-account',
         icon: UserPlus,
+    },
+    {
+        label: 'RAGAS evaluation',
+        href: '/admin/ragas-evaluation',
+        icon: FlaskConical,
     },
 ];
 </script>

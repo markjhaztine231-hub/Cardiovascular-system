@@ -323,6 +323,11 @@
                                             class="rounded-full border border-purple-200 bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-700 uppercase"
                                             >Deepseek v4 flash</span
                                         >
+                                        <span
+                                            v-if="props.history[0]?.ai_verified_by_doctor"
+                                            class="rounded-full border border-emerald-200 bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700 uppercase"
+                                            >Doctor verified</span
+                                        >
                                     </div>
 
                                     <div
@@ -359,6 +364,187 @@
                                                     title="Dislike"
                                                 >
                                                     👎
+                                                </button>
+                                            </div>
+
+                                            <!-- Verify-RAG step 1: retrieved sources -->
+                                            <details
+                                                class="mt-4 rounded-lg border border-purple-200 bg-white/70 p-3"
+                                            >
+                                                <summary
+                                                    class="cursor-pointer text-xs font-bold text-purple-700"
+                                                >
+                                                    Retrieved sources
+                                                </summary>
+                                                <div
+                                                    v-if="aiSources"
+                                                    class="mt-3 space-y-2 text-[11px] leading-relaxed text-gray-700"
+                                                >
+                                                    <p>
+                                                        <span
+                                                            class="font-bold text-purple-700"
+                                                            >EMR months:</span
+                                                        >
+                                                        {{
+                                                            aiSources.emr_months?.join(
+                                                                ', ',
+                                                            ) || 'none'
+                                                        }}
+                                                    </p>
+                                                    <p>
+                                                        <span
+                                                            class="font-bold text-purple-700"
+                                                            >Encounters used:</span
+                                                        >
+                                                        {{
+                                                            aiSources.encounter_count ??
+                                                            aiSources.emr_months
+                                                                ?.length ??
+                                                            'unknown'
+                                                        }}
+                                                    </p>
+                                                    <p>
+                                                        <span
+                                                            class="font-bold text-purple-700"
+                                                            >PubMed query:</span
+                                                        >
+                                                        {{ aiSources.pubmed_query }}
+                                                    </p>
+                                                    <p
+                                                        v-if="
+                                                            aiSources.pubmed_context
+                                                        "
+                                                        class="whitespace-pre-wrap"
+                                                    >
+                                                        <span
+                                                            class="font-bold text-purple-700"
+                                                            >PubMed abstracts:</span
+                                                        >
+                                                        {{
+                                                            aiSources.pubmed_context
+                                                        }}
+                                                    </p>
+                                                    <p
+                                                        v-if="
+                                                            aiSources.pha_context
+                                                        "
+                                                        class="whitespace-pre-wrap"
+                                                    >
+                                                        <span
+                                                            class="font-bold text-purple-700"
+                                                            >PhilHeart sections:</span
+                                                        >
+                                                        {{
+                                                            aiSources.pha_context
+                                                        }}
+                                                    </p>
+                                                </div>
+                                                <p
+                                                    v-else
+                                                    class="mt-2 text-[11px] text-gray-500"
+                                                >
+                                                    Source metadata is only shown
+                                                    immediately after generation.
+                                                </p>
+                                            </details>
+
+                                            <!-- RAG-Critic-inspired automated second pass -->
+                                            <details
+                                                class="mt-3 rounded-lg border border-amber-200 bg-white/70 p-3"
+                                            >
+                                                <summary
+                                                    class="cursor-pointer text-xs font-bold text-amber-700"
+                                                >
+                                                    Automated critic review
+                                                </summary>
+                                                <div
+                                                    v-if="aiCritic"
+                                                    class="mt-2 space-y-2 text-[11px] leading-relaxed text-gray-700"
+                                                >
+                                                    <p>
+                                                        <span
+                                                            class="font-bold text-amber-700"
+                                                            >Verdict:</span
+                                                        >
+                                                        {{ aiCritic.verdict }}
+                                                        <span
+                                                            v-if="
+                                                                aiCritic.was_corrected
+                                                            "
+                                                            class="ml-1 font-bold text-emerald-600"
+                                                            >(corrected before
+                                                            display)</span
+                                                        >
+                                                    </p>
+                                                    <p
+                                                        v-if="
+                                                            aiCritic.unsupported_claims?.length
+                                                        "
+                                                    >
+                                                        <span
+                                                            class="font-bold text-amber-700"
+                                                            >Flagged claims:</span
+                                                        >
+                                                        {{
+                                                            aiCritic.unsupported_claims.join(
+                                                                '; ',
+                                                            )
+                                                        }}
+                                                    </p>
+                                                    <p v-else>
+                                                        No unsupported claims were
+                                                        flagged by the critic.
+                                                    </p>
+                                                </div>
+                                                <p
+                                                    v-else
+                                                    class="mt-2 text-[11px] text-gray-500"
+                                                >
+                                                    The critic report is shown
+                                                    immediately after generation.
+                                                </p>
+                                            </details>
+
+                                            <!-- Verify-RAG step 3: doctor edit + sign-off -->
+                                            <div class="mt-4 border-t border-purple-200/50 pt-3">
+                                                <label
+                                                    class="mb-1 block text-[10px] font-bold tracking-widest text-purple-700 uppercase"
+                                                >
+                                                    Doctor edit & verification
+                                                </label>
+                                                <textarea
+                                                    v-model="editableAbstract"
+                                                    rows="5"
+                                                    class="w-full rounded-md border border-purple-200 bg-white p-2 text-sm text-gray-800 outline-none focus:border-purple-400"
+                                                    placeholder="Correct any unsupported claim before verifying..."
+                                                ></textarea>
+                                                <label
+                                                    class="mt-3 flex items-start gap-2 text-[11px] leading-relaxed text-gray-700"
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        v-model="aiVerifiedCheckbox"
+                                                        class="mt-0.5 rounded border-purple-300 text-purple-600 focus:ring-purple-500"
+                                                    />
+                                                    <span>
+                                                        I have verified the AI
+                                                        output against the source
+                                                        data and citations.
+                                                    </span>
+                                                </label>
+                                                <button
+                                                    @click="saveAbstract"
+                                                    :disabled="
+                                                        editForm.processing ||
+                                                        !aiVerifiedCheckbox
+                                                    "
+                                                    class="mt-2 rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                                >
+                                                    {{
+                                                        editForm.processing
+                                                            ? 'Saving...'
+                                                            : 'Save & Verify Abstract'
+                                                    }}
                                                 </button>
                                             </div>
                                         </div>
@@ -3190,7 +3376,7 @@
 
 <script setup lang="ts">
 import { Link, useForm, usePage } from '@inertiajs/vue3';
-import { computed, ref, onMounted } from 'vue';
+import { computed, ref, watch, onMounted } from 'vue';
 import AnalyticsPanel from '@/components/AnalyticsPanel.vue';
 import LogoutButton from '@/components/LogoutButton.vue';
 import Toast from '@/components/Toast.vue';
@@ -3267,6 +3453,7 @@ interface ConsultationRecord extends Appointment {
         status: string;
     }>;
     ai_summary?: string;
+    ai_verified_by_doctor?: boolean;
     echo_data?: Record<string, any>;
     doppler_data?: Record<string, any>;
     tmt_data?: Record<string, any>;
@@ -3858,6 +4045,62 @@ const abstractError = computed<string>(() => {
     return errors.ai || errors.ai_error || '';
 });
 
+interface AiSources {
+    emr_months?: string[];
+    encounter_count?: number;
+    pubmed_query?: string;
+    pubmed_context?: string;
+    pha_context?: string;
+}
+
+interface AiCritic {
+    verdict?: string;
+    unsupported_claims?: string[];
+    was_corrected?: boolean;
+}
+
+const aiSources = computed<AiSources | null>(() => {
+    const flash = usePage().props.flash as
+        | { ai_sources?: AiSources }
+        | undefined;
+
+    return flash?.ai_sources ?? null;
+});
+
+const aiCritic = computed<AiCritic | null>(() => {
+    const flash = usePage().props.flash as
+        | { ai_critic?: AiCritic }
+        | undefined;
+
+    return flash?.ai_critic ?? null;
+});
+
+const aiVerifiedCheckbox = ref<boolean>(false);
+const editableAbstract = ref<string>(latestAiSummary.value ?? '');
+const editForm = useForm({ ai_summary: '' });
+
+watch(latestAiSummary, (value) => {
+    editableAbstract.value = value ?? '';
+});
+
+function saveAbstract(): void {
+    if (!editableAbstract.value.trim()) {
+        showError('The abstract cannot be empty.');
+
+        return;
+    }
+
+    editForm.ai_summary = editableAbstract.value;
+    editForm.post(`/api/ai/abstract/${props.patient.id}/update`, {
+        preserveScroll: true,
+        onSuccess: () => {
+            aiVerifiedCheckbox.value = false;
+            showSuccess('AI abstract verified and saved.');
+        },
+        onError: () => showError('Failed to save the AI abstract.'),
+    });
+}
+
 function generateAiAbstract(): void {
     if (isLoadingAbstract.value) {
         return;
@@ -3868,6 +4111,7 @@ function generateAiAbstract(): void {
         preserveScroll: true,
         onSuccess: () => {
             showSuccess('AI abstract generated successfully!');
+            aiVerifiedCheckbox.value = false;
             isLoadingAbstract.value = false;
         },
         onError: (errors: Record<string, string>) => {

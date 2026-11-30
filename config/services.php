@@ -54,6 +54,11 @@ return [
         'model' => env('HF_MODEL', 'deepseek-ai/DeepSeek-V4-Flash'),
     ],
 
+    'ai' => [
+        // 0.0 = greedy/decoding determinism for clinical abstractions.
+        'temperature' => (float) env('AI_TEMPERATURE', 0.0),
+    ],
+
     'paddle_ocr' => [
         // 'local' (self-hosted FastAPI, sync) or 'cloud' (paddleocr.aistudio-app.com, async).
         'driver' => env('PADDLE_OCR_DRIVER', 'local'),

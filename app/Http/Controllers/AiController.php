@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Appointment;
+use App\Models\AuditLog;
 use App\Models\Encounter;
 use App\Models\MonthlyReport;
 use App\Models\User;
@@ -14,6 +15,7 @@ use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -39,11 +41,26 @@ class AiController extends Controller
             return back()->withErrors(['ai' => 'No patient record linked to this account.']);
         }
 
+        // Full timeline for the patient, newest first — every encounter.
+        // Request forms, prescriptions and medication logs are deliberately
+        // never loaded.
         $history = $patientRecord->encounters()
-            ->with(['soapNote', 'diagnoses'])
+            ->with([
+                'soapNote',
+                'diagnoses',
+                'vitalSigns',
+                'echocardiogram',
+                'dopplerStudy',
+                'treadmillTest',
+                'stressEcho',
+                'abpm',
+            ])
             ->orderByDesc('started_at')
             ->get();
-        $latestAppt = $history->first();
+        // Save the abstract on the newest encounter that actually has a SOAP
+        // note, so the doctor can later edit and verify it.
+        $latestAppt = $history->first(fn (Encounter $encounter) => $encounter->soapNote !== null)
+            ?? $history->first();
 
         if ($history->isEmpty()) {
             return back()->withErrors(['ai' => 'Not enough medical history to generate an abstract.']);
@@ -69,19 +86,106 @@ class AiController extends Controller
         $prompt .= "PATIENT HISTORY (anonymized — PII has been masked):\n".json_encode($anonymizedData)."\n\n";
         $prompt .= "RELEVANT PubMed LITERATURE:\n".$pubmedLiterature."\n\n";
         $prompt .= "RELEVANT PHA GUIDELINE SECTIONS (CAD 2014 — top matches for this diagnosis):\n".$phaContext."\n\n";
-        $prompt .= 'Instructions: Ensure the abstract aligns with the provided Philippine Heart Association guidelines and PubMed literature. Do not use markdown asterisks.';
+        $prompt .= 'Instructions: Write exactly three sentences. Ensure the abstract aligns with the provided Philippine Heart Association guidelines and PubMed literature. '
+            .'After every clinical claim, include an inline citation in parentheses, e.g. (EMR 2024-05), (PhilHeart CAD 2014), (PubMed: title/year). '
+            .'Every claim must have a citation. Do not use markdown asterisks.';
 
-        $summary = $this->callAiApi($prompt);
+        $draft = $this->callAiApi($prompt);
 
-        if ($latestAppt && ! str_contains($summary, 'error occurred')) {
-            $latestAppt->soapNote?->update(['ai_summary' => $summary]);
+        if (str_contains($draft, 'error occurred')) {
+            return back()->withErrors(['ai_error' => $draft]);
         }
 
-        if (str_contains($summary, 'error occurred')) {
-            return back()->withErrors(['ai_error' => $summary]);
+        // RAG-Critic-inspired automated second pass: flag unsupported claims
+        // and produce a corrected draft before the doctor sees anything.
+        $critic = $this->runRagCriticPass($draft, $anonymizedData, $pubmedLiterature, $phaContext);
+        $summary = $critic['corrected_abstract'];
+
+        // Persist the exact retrieved context + critic report so RAGAS can
+        // evaluate the same data the model actually saw.
+        $snapshot = [
+            'pseudonym' => $pseudonym,
+            'emr' => $anonymizedData,
+            'pubmed_query' => $searchQuery,
+            'pubmed' => $pubmedLiterature,
+            'pha' => $phaContext,
+            'encounter_count' => $history->count(),
+            'generated_at' => now()->toIso8601String(),
+        ];
+
+        if ($latestAppt && $latestAppt->soapNote) {
+            // A newly generated abstract is a draft — previous verification
+            // must not carry over.
+            $latestAppt->soapNote->update([
+                'ai_summary' => $summary,
+                'ai_verified_by_doctor' => false,
+                'ai_verified_at' => null,
+                'ai_verified_by' => null,
+                'ai_context_snapshot' => json_encode($snapshot, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                'ai_critic_report' => $critic['report'],
+            ]);
         }
 
-        return back()->with('success', 'AI Abstract Generated Successfully using PubMed & PHA Guidelines!');
+        // Verify-RAG step 1: expose exactly what was retrieved so the doctor
+        // can confirm the right EMR records and guidelines were used.
+        $sources = [
+            'emr_months' => $history->pluck('started_at')
+                ->filter()
+                ->map(fn ($date) => $date->format('Y-m'))
+                ->values()
+                ->all(),
+            'encounter_count' => $history->count(),
+            'pubmed_query' => $searchQuery,
+            'pubmed_context' => Str::limit($pubmedLiterature, 1200),
+            'pha_context' => Str::limit($phaContext, 1200),
+        ];
+
+        return back()->with([
+            'success' => 'AI Abstract generated, critic-checked, and ready for doctor verification.',
+            'ai_sources' => $sources,
+            'ai_critic' => [
+                'verdict' => $critic['report']['verdict'] ?? 'unknown',
+                'unsupported_claims' => $critic['report']['unsupported_claims'] ?? [],
+                'was_corrected' => $summary !== $draft,
+            ],
+        ]);
+    }
+
+    /**
+     * Verify-RAG step 3: doctor-corrected, verified abstract.
+     */
+    public function updateAbstract(Request $request, User $patient)
+    {
+        $request->validate([
+            'ai_summary' => 'required|string|max:5000',
+        ]);
+
+        $patientRecord = $patient->patient;
+        abort_unless($patientRecord, 404);
+
+        $encounter = $patientRecord->encounters()
+            ->whereHas('soapNote')
+            ->latest('started_at')
+            ->firstOrFail();
+
+        $soap = $encounter->soapNote;
+        abort_unless($soap, 404, 'No SOAP note exists for the latest consultation.');
+
+        $soap->update([
+            'ai_summary' => $request->input('ai_summary'),
+            'ai_verified_by_doctor' => true,
+            'ai_verified_at' => now(),
+            'ai_verified_by' => Auth::id(),
+        ]);
+
+        // Verify-RAG step 3: permanent accountability record.
+        AuditLog::create([
+            'user_id' => Auth::id(),
+            'patient_id' => $patientRecord->id,
+            'action' => 'Doctor verified AI abstract for patient #'.$patientRecord->id.' after source and citation review',
+        ]);
+
+        return back()->with('success', 'AI abstract verified and saved by the doctor.');
     }
 
     // ==========================================
@@ -351,7 +455,7 @@ class AiController extends Controller
      * Fetches up to 5 recent PubMed abstracts for a given clinical query.
      * Results are cached per-query for 24 hours to avoid redundant API calls.
      */
-    private function fetchPubMedLiterature(string $query): string
+    public function fetchPubMedLiterature(string $query): string
     {
         $cacheKey = 'pubmed_'.md5(strtolower(trim($query)));
 
@@ -410,7 +514,7 @@ class AiController extends Controller
      * @param  int  $topN  Number of chunks to return.
      * @return string Newline-separated relevant sections, or a fallback message.
      */
-    private function retrieveRelevantGuidelines(string $query, int $topN = 3): string
+    public function retrieveRelevantGuidelines(string $query, int $topN = 3): string
     {
         $sections = array_map(
             fn (array $chunk) => $chunk['title'] !== null
@@ -449,6 +553,75 @@ class AiController extends Controller
         return implode("\n\n---\n\n", array_column($top, 'section'));
     }
 
+    /**
+     * RAG-Critic-inspired automated critic pass.
+     *
+     * The official RAG-Critic project (RUC-NLPIR/RAG-Critic, ACL 2025) trains a
+     * dedicated 3B critic model. This Laravel implementation applies the same
+     * critic-guided self-correction pattern with the existing clinical LLM:
+     * the draft is checked against the retrieved context and unsupported
+     * claims are removed or softened before the doctor reviews it.
+     *
+     * @param array<int, array<string, mixed>> $anonymizedData
+     * @return array{corrected_abstract: string, report: array<string, mixed>}
+     */
+    public function runRagCriticPass(string $draft, array $anonymizedData, string $pubmedLiterature, string $phaContext): array
+    {
+        $prompt = "You are a clinical fact-checker using the critic-guided correction pattern from RAG-Critic.\n\n"
+            ."DRAFT ABSTRACT:\n{$draft}\n\n"
+            ."PATIENT EMR CONTEXT (anonymized):\n".json_encode($anonymizedData, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n\n"
+            ."PHILHEART GUIDELINE CONTEXT:\n{$phaContext}\n\n"
+            ."PUBMED CONTEXT:\n{$pubmedLiterature}\n\n"
+            .'Task: Identify claims in the draft that are not supported by the context. Remove or soften those claims. '
+            .'Never introduce a fact that is absent from the context. Keep the same three-sentence style and inline citations. '
+            .'Return ONLY valid JSON with this exact shape: '
+            .'{"verdict":"pass|revise","unsupported_claims":["claim 1","claim 2"],"corrected_abstract":"..."}';
+
+        try {
+            $raw = $this->callAiApi(
+                $prompt,
+                'You are a strict clinical fact-checker. Output only JSON, with no markdown fences and no commentary.'
+            );
+
+            $cleaned = trim(preg_replace('/^```(?:json)?\s*|\s*```$/i', '', $raw) ?? '');
+            $decoded = json_decode($cleaned, true);
+
+            if (is_array($decoded)
+                && isset($decoded['corrected_abstract'])
+                && is_string($decoded['corrected_abstract'])
+                && trim($decoded['corrected_abstract']) !== ''
+                && ! str_contains($decoded['corrected_abstract'], 'error occurred')
+            ) {
+                return [
+                    'corrected_abstract' => trim($decoded['corrected_abstract']),
+                    'report' => [
+                        'verdict' => in_array($decoded['verdict'] ?? null, ['pass', 'revise'], true)
+                            ? $decoded['verdict']
+                            : 'revise',
+                        'unsupported_claims' => array_values(array_filter(
+                            (array) ($decoded['unsupported_claims'] ?? []),
+                            fn ($claim) => is_string($claim) && $claim !== ''
+                        )),
+                        'critic' => 'RAG-Critic-inspired second pass',
+                    ],
+                ];
+            }
+        } catch (\Throwable $e) {
+            Log::warning('RAG critic pass failed: '.$e->getMessage());
+        }
+
+        // Fail safe: never lose the original draft because the critic failed.
+        return [
+            'corrected_abstract' => $draft,
+            'report' => [
+                'verdict' => 'unavailable',
+                'unsupported_claims' => [],
+                'note' => 'Critic did not return valid JSON; the original draft was preserved for doctor review.',
+                'critic' => 'RAG-Critic-inspired second pass',
+            ],
+        ];
+    }
+
     // ==========================================
     // 7. HELPER: AI API CALL (Triple Provider Chain)
     // ==========================================
@@ -456,16 +629,18 @@ class AiController extends Controller
     /**
      * Tries providers in order: OpenRouter (DeepSeek) → DeepSeek Direct → HuggingFace.
      */
-    private function callAiApi(string $prompt): string
+    public function callAiApi(string $prompt, ?string $systemPrompt = null): string
     {
+        $temperature = (float) config('services.ai.temperature', 0.0);
+
         $payload = [
             'model' => config('services.deepseek.model'),
             'messages' => [
-                ['role' => 'system', 'content' => 'You are a highly skilled clinical cardiologist assistant.'],
+                ['role' => 'system', 'content' => $systemPrompt ?? 'You are a highly skilled clinical cardiologist assistant.'],
                 ['role' => 'user', 'content' => $prompt],
             ],
-            'temperature' => 0.2,
-            'max_tokens' => 8000,
+            'temperature' => $temperature,
+            'max_tokens' => 600,
         ];
 
         // --- 1. OPENROUTER (primary) ---
@@ -534,8 +709,8 @@ class AiController extends Controller
                 $hfPayload = [
                     'model' => config('services.hf.model'),
                     'messages' => $payload['messages'],
-                    'temperature' => 0.2,
-                    'max_tokens' => 8000,
+                    'temperature' => $temperature,
+                    'max_tokens' => 600,
                 ];
 
                 $response = Http::retry(3, 5000, function ($exception, $request) {
@@ -606,7 +781,7 @@ class AiController extends Controller
      *
      * @return array{0: string, 1: array}
      */
-    private function anonymizeForAi(User $patient, Collection $history): array
+    public function anonymizeForAi(User $patient, Collection $history): array
     {
         // Deterministic pseudonym — stable per patient, meaningless to the AI
         $pseudonym = 'PATIENT-'.strtoupper(
@@ -616,11 +791,60 @@ class AiController extends Controller
         $anonymizedRecords = $history->map(function (Encounter $encounter) {
             $soap = $encounter->soapNote;
 
+            $vitals = $encounter->vitalSigns->map(fn ($v) => [
+                'month' => $v->recorded_at?->format('Y-m'),
+                'hr' => $v->heart_rate_bpm,
+                'bp' => $v->blood_pressure_systolic && $v->blood_pressure_diastolic
+                    ? $v->blood_pressure_systolic.'/'.$v->blood_pressure_diastolic
+                    : null,
+                'spo2' => $v->oxygen_saturation_percent,
+                'temp_c' => $v->temperature_celsius,
+                'rr' => $v->respiratory_rate,
+                'bmi' => $v->bmi,
+            ])->filter()->values()->all();
+
+            $diagnoses = $encounter->diagnoses->map(fn ($d) => [
+                'icd' => $d->icd_code,
+                'description' => $this->maskPii($d->description),
+                'primary' => (bool) $d->is_primary,
+            ])->all();
+
+            // Request forms, prescriptions and medication logs are intentionally
+            // excluded from the AI context.
+            $studies = array_filter([
+                'echo' => $encounter->echocardiogram ? [
+                    'lvef' => $encounter->echocardiogram->lvef_percent,
+                    'valve_findings' => $this->maskPii($encounter->echocardiogram->valve_findings),
+                    'wall_motion' => $this->maskPii($encounter->echocardiogram->wall_motion),
+                    'notes' => $this->maskPii($encounter->echocardiogram->notes),
+                ] : null,
+                'doppler' => $encounter->dopplerStudy ? [
+                    'valve_findings' => $this->maskPii($encounter->dopplerStudy->valve_findings),
+                    'notes' => $this->maskPii($encounter->dopplerStudy->notes),
+                ] : null,
+                'treadmill' => $encounter->treadmillTest ? [
+                    'protocol' => $encounter->treadmillTest->protocol,
+                    'mets' => $encounter->treadmillTest->mets_achieved,
+                    'st_changes' => $this->maskPii($encounter->treadmillTest->st_segment_changes),
+                    'symptoms' => $this->maskPii($encounter->treadmillTest->symptoms_during_test),
+                    'notes' => $this->maskPii($encounter->treadmillTest->notes),
+                ] : null,
+                'stress_echo' => $encounter->stressEcho?->payload,
+                'abpm' => $encounter->abpm?->payload,
+            ]);
+
             return [
-                'date' => $encounter->started_at?->format('Y-m'), // month/year only — no exact date
-                'diagnosis' => $this->maskPii($encounter->diagnoses->pluck('description')->implode('; ')),
-                'vitals' => $this->maskPii($soap?->objective),
-                'symptoms' => $this->maskPii($soap?->subjective),
+                'month' => $encounter->started_at?->format('Y-m'),
+                'chief_complaint' => $this->maskPii($encounter->chief_complaint),
+
+                'subjective' => Str::limit($this->maskPii($soap?->subjective), 2000),
+                'objective' => Str::limit($this->maskPii($soap?->objective), 2000),
+                'assessment' => Str::limit($this->maskPii($soap?->assessment), 2000),
+                'plan' => Str::limit($this->maskPii($soap?->plan), 2000),
+
+                'diagnoses' => $diagnoses,
+                'vitals' => $vitals,
+                'studies' => $studies,
             ];
         })->toArray();
 

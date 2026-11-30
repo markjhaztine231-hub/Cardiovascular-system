@@ -954,6 +954,10 @@ class AppointmentController extends Controller
             }
         }
 
+        // Verify-RAG gate: no AI abstract may be finalized without an explicit
+        // doctor sign-off against the retrieved source data.
+        $verifiedAiSoap = $this->assertAiAbstractVerified($appointment, $validated);
+
         $selectedTypes = $validated['consultation_type'] ?? [];
 
         if (! in_array('Type 1', $selectedTypes)) {
@@ -1011,15 +1015,27 @@ class AppointmentController extends Controller
             ]
         );
 
+        $soapAttributes = [
+            'subjective' => $validated['symptoms'],
+            'objective' => $validated['vitals'],
+            'assessment' => $validated['diagnosis'] !== '' ? $validated['diagnosis'] : null,
+            'plan' => $validated['plan'] ?? '',
+            'ai_summary' => $validated['ai_summary'] ?? null,
+        ];
+
+        // Carry the verified abstract and its evidence trail into the
+        // encounter being finalized.
+        if (! empty($validated['ai_summary']) && $verifiedAiSoap?->ai_verified_by_doctor) {
+            $soapAttributes['ai_verified_by_doctor'] = true;
+            $soapAttributes['ai_verified_at'] = $verifiedAiSoap->ai_verified_at ?? now();
+            $soapAttributes['ai_verified_by'] = $verifiedAiSoap->ai_verified_by ?? Auth::id();
+            $soapAttributes['ai_context_snapshot'] = $verifiedAiSoap->ai_context_snapshot;
+            $soapAttributes['ai_critic_report'] = $verifiedAiSoap->ai_critic_report;
+        }
+
         SoapNote::updateOrCreate(
             ['encounter_id' => $encounter->id],
-            [
-                'subjective' => $validated['symptoms'],
-                'objective' => $validated['vitals'],
-                'assessment' => $validated['diagnosis'] !== '' ? $validated['diagnosis'] : null,
-                'plan' => $validated['plan'] ?? '',
-                'ai_summary' => $validated['ai_summary'] ?? null,
-            ]
+            $soapAttributes
         );
 
         // Structured vitals — derive fields from the "BP: .. | HR: .." string
@@ -1262,6 +1278,54 @@ class AppointmentController extends Controller
                 ? 'Reading saved successfully. Your changes are recorded in the appointment history.'
                 : 'Consultation record saved successfully! Patient history updated.'
         );
+    }
+
+    /**
+     * Verify-RAG enforcement: a consult cannot be finalized while an AI
+     * abstract for this patient is still an unverified draft.
+     */
+    private function assertAiAbstractVerified(Appointment $appointment, array &$validated): ?SoapNote
+    {
+        $patientRecord = $appointment->patient;
+
+        if (! $patientRecord) {
+            return null;
+        }
+
+        $latestSoap = $patientRecord->encounters()
+            ->with('soapNote')
+            ->latest('started_at')
+            ->get()
+            ->pluck('soapNote')
+            ->filter()
+            ->first();
+
+        $storedSummary = trim((string) ($latestSoap?->ai_summary ?? ''));
+        $submittedSummary = trim((string) ($validated['ai_summary'] ?? ''));
+
+        // No AI was used for this patient — nothing to verify.
+        if ($storedSummary === '' && $submittedSummary === '') {
+            return null;
+        }
+
+        if (! $latestSoap || ! $latestSoap->ai_verified_by_doctor) {
+            throw ValidationException::withMessages([
+                'ai_verified_by_doctor' => 'Verify the AI abstract in the patient dashboard before completing this consultation.',
+            ]);
+        }
+
+        if ($submittedSummary !== '' && $submittedSummary !== $storedSummary) {
+            throw ValidationException::withMessages([
+                'ai_summary' => 'The AI abstract changed after verification. Re-verify it before completing this consultation.',
+            ]);
+        }
+
+        // Carry the verified abstract forward into the encounter being saved.
+        if ($submittedSummary === '' && $storedSummary !== '') {
+            $validated['ai_summary'] = $latestSoap->ai_summary;
+        }
+
+        return $latestSoap;
     }
 
     /**

@@ -158,6 +158,7 @@ class PatientHistoryMapper
                         ])
                         ->values(),
                     'ai_summary' => $soap?->ai_summary,
+                    'ai_verified_by_doctor' => (bool) $soap?->ai_verified_by_doctor,
                     // Type numbering is canonical app-wide: echo=Type 1,
                     // tmt=Type 2, doppler=Type 3 (see AppointmentController
                     // and MonthlyReportService).

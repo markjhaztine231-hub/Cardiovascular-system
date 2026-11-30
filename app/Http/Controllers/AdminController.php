@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
+use Illuminate\Support\Facades\File;
 
 class AdminController extends Controller
 {
@@ -669,6 +670,113 @@ class AdminController extends Controller
         return inertia('Admin/CreateAccount', [
             'user' => Auth::user(),
         ]);
+    }
+
+    public function ragasEvaluation()
+    {
+        if (Auth::user()->role !== 'admin') {
+            abort(403);
+        }
+
+        return inertia('Admin/RagasEvaluation', [
+            'user' => Auth::user(),
+            'ragas' => $this->ragasStatus(),
+        ]);
+    }
+
+    public function runRagasEvaluation(Request $request)
+    {
+        if (Auth::user()->role !== 'admin') {
+            abort(403);
+        }
+
+        $validated = $request->validate([
+            'count' => ['required', 'integer', 'min:1', 'max:200'],
+            'threshold' => ['required', 'numeric', 'min:0', 'max:1'],
+            'seed' => ['nullable', 'integer'],
+        ]);
+
+        $statusPath = base_path('storage/app/ragas/synthetic-status.json');
+        $status = $this->ragasStatus();
+        if (($status['status'] ?? null) === 'running') {
+            return back()->withErrors(['ragas' => 'A RAGAS evaluation is already running.']);
+        }
+
+        $payload = [
+            'count' => (int) $validated['count'],
+            'threshold' => (float) $validated['threshold'],
+            'seed' => (int) ($validated['seed'] ?? 20261130),
+            'output' => 'storage/app/ragas/synthetic-dataset.jsonl',
+            'report' => 'storage/app/ragas/synthetic-ragas-report.json',
+        ];
+
+        File::ensureDirectoryExists(dirname($statusPath));
+        file_put_contents($statusPath, json_encode([
+            'status' => 'queued',
+            'queued_at' => now()->toIso8601String(),
+            'started_at' => null,
+            'finished_at' => null,
+            'error' => null,
+            'summary' => null,
+        ] + $payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+
+        \App\Jobs\RunSyntheticRagasEvaluation::dispatch($payload);
+
+        AuditLog::create([
+            'user_id' => Auth::id(),
+            'action' => 'Queued synthetic RAGAS evaluation (count='.$payload['count'].', threshold='.$payload['threshold'].')',
+        ]);
+
+        return back()->with('success', 'RAGAS evaluation queued. Refresh in a moment for status.');
+    }
+
+    public function ragasEvaluationStatus()
+    {
+        if (Auth::user()->role !== 'admin') {
+            abort(403);
+        }
+
+        return response()->json($this->ragasStatus());
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function ragasStatus(): array
+    {
+        $statusPath = base_path('storage/app/ragas/synthetic-status.json');
+        $reportPath = base_path('storage/app/ragas/synthetic-ragas-report.json');
+
+        $status = [
+            'status' => 'idle',
+            'count' => 100,
+            'threshold' => 0.7,
+            'seed' => 20261130,
+            'output' => 'storage/app/ragas/synthetic-dataset.jsonl',
+            'report' => 'storage/app/ragas/synthetic-ragas-report.json',
+            'queued_at' => null,
+            'started_at' => null,
+            'finished_at' => null,
+            'exit_code' => null,
+            'error' => null,
+            'summary' => null,
+        ];
+
+        if (is_file($statusPath)) {
+            $decoded = json_decode((string) file_get_contents($statusPath), true);
+            if (is_array($decoded)) {
+                $status = array_merge($status, $decoded);
+            }
+        }
+
+        if (is_file($reportPath)) {
+            $decoded = json_decode((string) file_get_contents($reportPath), true);
+            if (is_array($decoded)) {
+                $status['report_data'] = $decoded;
+            }
+        }
+
+        return $status;
     }
 
     public function auditLog(Request $request)

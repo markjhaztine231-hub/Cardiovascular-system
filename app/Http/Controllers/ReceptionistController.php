@@ -296,7 +296,7 @@ class ReceptionistController extends Controller
         $patient->loadMissing('user:id,name');
 
         $records = array_map(function (array $record) {
-            unset($record['ai_summary']);
+            unset($record['ai_summary'], $record['ai_verified_by_doctor']);
 
             return $record;
         }, PatientHistoryMapper::history($patient));

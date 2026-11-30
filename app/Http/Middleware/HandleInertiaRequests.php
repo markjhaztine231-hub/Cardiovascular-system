@@ -49,6 +49,12 @@ class HandleInertiaRequests extends Middleware
                 'success' => fn () => $request->session()->get('success'),
                 'error' => fn () => $request->session()->get('error'),
 
+                // Verify-RAG: source metadata for the last generated abstract.
+                'ai_sources' => fn () => $request->session()->get('ai_sources'),
+
+                // RAG-Critic-inspired second pass result for the same draft.
+                'ai_critic' => fn () => $request->session()->get('ai_critic'),
+
                 'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
             ],
         ];

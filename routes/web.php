@@ -201,6 +201,9 @@ Route::middleware('auth')->group(function () {
     // Generates the Patient Abstract (Gemini + PubMed)
     Route::post('/api/ai/abstract/{patient}', [AiController::class, 'generateAbstract'])->middleware('role:doctor');
 
+    // Doctor-corrected, verified abstract (Verify-RAG step 3).
+    Route::post('/api/ai/abstract/{patient}/update', [AiController::class, 'updateAbstract'])->middleware('role:doctor');
+
     // Saves Doctor Feedback
     Route::post('/api/ai/feedback/{patient}', [AiController::class, 'submitFeedback'])->middleware('role:doctor');
 
@@ -220,6 +223,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/admin/users-directory', [AdminController::class, 'usersDirectory'])->middleware('role:admin')->name('admin.users.directory');
     Route::get('/admin/create-account', [AdminController::class, 'createAccount'])->middleware('role:admin')->name('admin.create-account');
     Route::get('/admin/audit-log', [AdminController::class, 'auditLog'])->middleware('role:admin')->name('admin.audit-log');
+    Route::get('/admin/ragas-evaluation', [AdminController::class, 'ragasEvaluation'])->middleware('role:admin')->name('admin.ragas');
+    Route::post('/admin/ragas-evaluation/run', [AdminController::class, 'runRagasEvaluation'])->middleware('role:admin')->name('admin.ragas.run');
+    Route::get('/admin/ragas-evaluation/status', [AdminController::class, 'ragasEvaluationStatus'])->middleware('role:admin')->name('admin.ragas.status');
     Route::post('/admin/users', [AdminController::class, 'storeUser'])->middleware('role:admin')->name('admin.users.store');
     Route::put('/admin/users/{user}', [AdminController::class, 'updateUser'])->middleware('role:admin')->name('admin.users.update');
     Route::patch('/admin/users/{user}/status', [AdminController::class, 'updateStatus'])->middleware('role:admin')->name('admin.users.status');

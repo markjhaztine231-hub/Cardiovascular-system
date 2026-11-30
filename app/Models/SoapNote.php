@@ -14,6 +14,11 @@ class SoapNote extends Model
         'assessment',
         'plan',
         'ai_summary',
+        'ai_verified_by_doctor',
+        'ai_verified_at',
+        'ai_verified_by',
+        'ai_context_snapshot',
+        'ai_critic_report',
     ];
 
     public function encounter(): BelongsTo
