@@ -51,15 +51,62 @@ def score_value(result: Any) -> float:
     return float(value)
 
 
-async def evaluate(args: argparse.Namespace) -> Dict[str, Any]:
-    api_key = args.api_key or os.getenv("OPENAI_API_KEY") or os.getenv("OPENROUTER_API_KEY")
+def resolve_provider(args: argparse.Namespace) -> tuple[str, str, str]:
+    """Return (api_key, base_url, model) for the evaluator.
+
+    `openai` is only the client library; the endpoint can be OpenRouter,
+    DeepSeek direct, OpenAI, or any OpenAI-compatible gateway. The provider
+    is inferred from whichever key is present, unless --base-url overrides it.
+    """
+    openrouter_key = os.getenv("OPENROUTER_API_KEY")
+    openai_key = os.getenv("OPENAI_API_KEY")
+    deepseek_key = os.getenv("DEEPSEEK_API_KEY")
+
+    provider = "custom"
+    api_key = args.api_key
+
+    if not api_key:
+        if openrouter_key:
+            provider, api_key = "openrouter", openrouter_key
+        elif openai_key:
+            provider, api_key = "openai", openai_key
+        elif deepseek_key:
+            provider, api_key = "deepseek", deepseek_key
+
     if not api_key:
         raise RuntimeError(
-            "Set OPENAI_API_KEY (or OPENROUTER_API_KEY), or pass --api-key."
+            "Set OPENROUTER_API_KEY (or OPENAI_API_KEY / DEEPSEEK_API_KEY), "
+            "or pass --api-key."
         )
 
-    base_url = args.base_url or os.getenv("OPENAI_BASE_URL") or "https://openrouter.ai/api/v1"
-    model = args.model or os.getenv("RAGAS_EVALUATOR_MODEL") or "deepseek/deepseek-v4-flash-0731"
+    base_url = args.base_url or os.getenv("OPENAI_BASE_URL")
+    if not base_url:
+        base_url = {
+            "openrouter": "https://openrouter.ai/api/v1",
+            "openai": "https://api.openai.com/v1",
+            "deepseek": "https://api.deepseek.com",
+            "custom": "https://openrouter.ai/api/v1",
+        }[provider]
+
+    model = args.model or os.getenv("RAGAS_EVALUATOR_MODEL")
+    if not model:
+        if "api.deepseek.com" in base_url:
+            model = "deepseek-v4-flash"
+        elif "api.openai.com" in base_url:
+            model = "gpt-4o-mini"
+        else:
+            model = "deepseek/deepseek-v4-flash-0731"
+
+    # DeepSeek's own API takes bare model ids ("deepseek-v4-flash"), not the
+    # OpenRouter-style "deepseek/..." names.
+    if "api.deepseek.com" in base_url and "/" in model:
+        model = model.split("/", 1)[1]
+
+    return api_key, base_url, model
+
+
+async def evaluate(args: argparse.Namespace) -> Dict[str, Any]:
+    api_key, base_url, model = resolve_provider(args)
 
     client = AsyncOpenAI(api_key=api_key, base_url=base_url)
     llm = llm_factory(model, client=client)

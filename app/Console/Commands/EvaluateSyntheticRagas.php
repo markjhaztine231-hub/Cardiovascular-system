@@ -427,11 +427,23 @@ class EvaluateSyntheticRagas extends Command
             return null;
         }
 
-        foreach (['OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'OPENAI_BASE_URL', 'RAGAS_EVALUATOR_MODEL'] as $key) {
+        foreach (['OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'DEEPSEEK_API_KEY', 'OPENAI_BASE_URL', 'RAGAS_EVALUATOR_MODEL'] as $key) {
             $value = $_SERVER[$key] ?? $_ENV[$key] ?? getenv($key);
+            if (! is_string($value) || $value === '') {
+                $value = env($key);
+            }
             if (is_string($value) && $value !== '') {
                 $env[$key] = $value;
             }
+        }
+
+        // Fall back to the cached config values so the evaluator sees the same
+        // provider key the app itself uses, even when Dotenv did not export it.
+        if (empty($env['OPENROUTER_API_KEY']) && is_string(config('services.openrouter.api_key')) && config('services.openrouter.api_key') !== '') {
+            $env['OPENROUTER_API_KEY'] = (string) config('services.openrouter.api_key');
+        }
+        if (empty($env['DEEPSEEK_API_KEY']) && is_string(config('services.deepseek.api_key')) && config('services.deepseek.api_key') !== '') {
+            $env['DEEPSEEK_API_KEY'] = (string) config('services.deepseek.api_key');
         }
 
         return $env;
