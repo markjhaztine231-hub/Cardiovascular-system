@@ -362,10 +362,24 @@ class EvaluateSyntheticRagas extends Command
 
     private function resolvePython(): ?string
     {
-        $preferred = $this->option('python');
-        $candidates = $preferred ? [$preferred] : ['python3', 'python', 'py'];
+        // Prefer an explicit CLI option, then the configured venv interpreter
+        // (RAGAS_PYTHON), then a bare python3/python from PATH.
+        $preferred = $this->option('python') ?: config('services.ragas.python');
 
-        foreach ($candidates as $candidate) {
+        if (is_string($preferred) && $preferred !== '') {
+            if (is_file($preferred) && is_executable($preferred)) {
+                return $preferred;
+            }
+
+            $cmd = PHP_OS_FAMILY === 'Windows' ? ['where', $preferred] : ['which', $preferred];
+            if ($this->runSilent($cmd) === 0) {
+                return $preferred;
+            }
+
+            $this->warn("Configured Python executable not found: {$preferred}");
+        }
+
+        foreach (['python3', 'python', 'py'] as $candidate) {
             $cmd = PHP_OS_FAMILY === 'Windows' ? ['where', $candidate] : ['which', $candidate];
             $result = $this->runSilent($cmd);
             if ($result === 0) {

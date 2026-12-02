@@ -59,6 +59,16 @@ return [
         'temperature' => (float) env('AI_TEMPERATURE', 0.0),
     ],
 
+    'ragas' => [
+        // Absolute path to the Python interpreter with scripts/ragas/requirements.txt
+        // installed (e.g. a venv). Empty = auto-detect python3/python on PATH.
+        'python' => env('RAGAS_PYTHON'),
+        // Evaluator LLM; empty = the Python script's own default.
+        'model' => env('RAGAS_EVALUATOR_MODEL'),
+        // OpenAI-compatible endpoint; empty = OpenRouter.
+        'base_url' => env('OPENAI_BASE_URL'),
+    ],
+
     'paddle_ocr' => [
         // 'local' (self-hosted FastAPI, sync) or 'cloud' (paddleocr.aistudio-app.com, async).
         'driver' => env('PADDLE_OCR_DRIVER', 'local'),
