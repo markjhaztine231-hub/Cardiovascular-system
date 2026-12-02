@@ -133,8 +133,8 @@ import { useForm, usePage } from '@inertiajs/vue3';
 import { FlaskConical } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import AdminHeader from '@/components/AdminHeader.vue';
-import AdminPageHeader from '@/components/Admin/AdminPageHeader.vue';
-import AdminSectionCard from '@/components/Admin/AdminSectionCard.vue';
+import AdminPageHeader from '@/components/admin/AdminPageHeader.vue';
+import AdminSectionCard from '@/components/admin/AdminSectionCard.vue';
 import AdminSidebar from '@/components/AdminSidebar.vue';
 
 type RagasStatus = {
