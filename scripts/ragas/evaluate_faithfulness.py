@@ -12,6 +12,7 @@ DeepSeek, or any compatible gateway).
 import argparse
 import asyncio
 import json
+import math
 import os
 import statistics
 from pathlib import Path
@@ -105,29 +106,78 @@ def resolve_provider(args: argparse.Namespace) -> tuple[str, str, str]:
     return api_key, base_url, model
 
 
+def build_scorer(api_key: str, base_url: str, model: str, max_tokens: int) -> Faithfulness:
+    client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+    llm = llm_factory(model, client=client, temperature=0, max_tokens=max_tokens)
+
+    return Faithfulness(llm=llm)
+
+
+def is_truncation_error(exc: Exception) -> bool:
+    message = str(exc).lower()
+
+    return "incomplete" in message or "max_tokens" in message or "length limit" in message
+
+
 async def evaluate(args: argparse.Namespace) -> Dict[str, Any]:
     api_key, base_url, model = resolve_provider(args)
 
     # Ragas defaults to max_tokens=1024, which truncates the structured
     # statement/verdict output for long abstracts (IncompleteOutputException).
-    max_tokens = int(os.getenv("RAGAS_EVALUATOR_MAX_TOKENS", "4096"))
-
-    client = AsyncOpenAI(api_key=api_key, base_url=base_url)
-    llm = llm_factory(model, client=client, temperature=0, max_tokens=max_tokens)
-    scorer = Faithfulness(llm=llm)
+    base_max_tokens = int(os.getenv("RAGAS_EVALUATOR_MAX_TOKENS", "4096"))
 
     samples = load_samples(Path(args.input))
     if not samples:
         raise RuntimeError(f"No samples found in {args.input}")
 
-    results = []
+    results: List[Dict[str, Any]] = []
+    scores: List[float] = []
+    failed = 0
+
     for index, sample in enumerate(samples, start=1):
-        result = await scorer.ascore(
-            user_input=sample["user_input"],
-            response=sample["response"],
-            retrieved_contexts=sample["retrieved_contexts"],
-        )
-        score = score_value(result)
+        score = None
+        error = None
+        max_tokens = base_max_tokens
+
+        for attempt in range(3):
+            scorer = build_scorer(api_key, base_url, model, max_tokens)
+            try:
+                result = await scorer.ascore(
+                    user_input=sample["user_input"],
+                    response=sample["response"],
+                    retrieved_contexts=sample["retrieved_contexts"],
+                )
+                value = score_value(result)
+                if math.isnan(value):
+                    error = "Ragas returned NaN (no statements generated)"
+                    break
+                score = value
+                break
+            except Exception as exc:  # noqa: BLE001 - one bad sample must not kill the run
+                error = str(exc)
+                if is_truncation_error(exc) and attempt < 2:
+                    max_tokens *= 2
+                    print(
+                        f"[{index}/{len(samples)}] output truncated; "
+                        f"retrying with max_tokens={max_tokens}"
+                    )
+                    continue
+                break
+
+        if score is None:
+            failed += 1
+            results.append(
+                {
+                    "soap_note_id": sample.get("soap_note_id"),
+                    "sample": index,
+                    "faithfulness": None,
+                    "error": (error or "unknown error")[:300],
+                }
+            )
+            print(f"[{index}/{len(samples)}] skipped ({error})")
+            continue
+
+        scores.append(score)
         results.append(
             {
                 "soap_note_id": sample.get("soap_note_id"),
@@ -137,8 +187,7 @@ async def evaluate(args: argparse.Namespace) -> Dict[str, Any]:
         )
         print(f"[{index}/{len(samples)}] faithfulness={score:.4f}")
 
-    scores = [row["faithfulness"] for row in results]
-    average = statistics.fmean(scores)
+    average = statistics.fmean(scores) if scores else None
 
     report = {
         "metric": "faithfulness",
@@ -146,18 +195,26 @@ async def evaluate(args: argparse.Namespace) -> Dict[str, Any]:
         "evaluator_model": model,
         "base_url": base_url,
         "dataset": args.input,
+        "requested_count": len(samples),
         "sample_count": len(scores),
-        "average_faithfulness": round(average, 4),
-        "minimum_faithfulness": round(min(scores), 4),
-        "maximum_faithfulness": round(max(scores), 4),
+        "failed_count": failed,
+        "average_faithfulness": round(average, 4) if average is not None else None,
+        "minimum_faithfulness": round(min(scores), 4) if scores else None,
+        "maximum_faithfulness": round(max(scores), 4) if scores else None,
         "pass_threshold": args.threshold,
-        "passed": average >= args.threshold,
+        "passed": average is not None and average >= args.threshold,
         "samples": results,
     }
 
     report_path = Path(args.report)
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    if average is None:
+        raise RuntimeError(
+            f"No samples could be scored ({failed} failed). "
+            f"Per-sample errors are in {args.report}."
+        )
 
     return report
 
@@ -190,11 +247,16 @@ def main() -> None:
     args = parser.parse_args()
     report = asyncio.run(evaluate(args))
 
-    print(
-        f"\nAverage faithfulness: {report['average_faithfulness']:.4f} "
-        f"over {report['sample_count']} samples "
-        f"(threshold {report['pass_threshold']}: {'PASS' if report['passed'] else 'FAIL'})"
-    )
+    if report["average_faithfulness"] is None:
+        print("\nNo samples could be scored.")
+    else:
+        failed = report.get("failed_count", 0)
+        suffix = f", {failed} failed" if failed else ""
+        print(
+            f"\nAverage faithfulness: {report['average_faithfulness']:.4f} "
+            f"over {report['sample_count']} samples{suffix} "
+            f"(threshold {report['pass_threshold']}: {'PASS' if report['passed'] else 'FAIL'})"
+        )
     print(f"Report written to {args.report}")
 
 

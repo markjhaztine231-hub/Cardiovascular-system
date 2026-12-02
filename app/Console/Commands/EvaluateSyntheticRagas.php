@@ -177,6 +177,14 @@ class EvaluateSyntheticRagas extends Command
             $draft = $ai->callAiApi($prompt);
 
             if (str_contains($draft, 'error occurred')) {
+                // Most failures here are transient (429 / 5xx). One delayed
+                // retry keeps a 100-case run from silently losing samples.
+                $this->warn("  Transient AI provider error; retrying in 5s...");
+                sleep(5);
+                $draft = $ai->callAiApi($prompt);
+            }
+
+            if (str_contains($draft, 'error occurred')) {
                 $this->warn("  Skipping sample {$n}: AI provider error.");
                 continue;
             }
@@ -209,6 +217,9 @@ class EvaluateSyntheticRagas extends Command
             ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE).PHP_EOL);
 
             $generated++;
+
+            // Pace the loop to stay under provider rate limits.
+            sleep(1);
         }
 
         fclose($handle);
