@@ -571,7 +571,7 @@ class AiController extends Controller
             ."DRAFT ABSTRACT:\n{$draft}\n\n"
             ."PATIENT EMR CONTEXT (anonymized):\n".json_encode($anonymizedData, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n\n"
             ."PHILHEART GUIDELINE CONTEXT:\n{$phaContext}\n\n"
-            ."PUBMED CONTEXT:\n{$pubmedLiterature}\n\n"
+            .($pubmedLiterature !== '' ? "PUBMED CONTEXT:\n{$pubmedLiterature}\n\n" : '')
             .'Task: Identify claims in the draft that are not supported by the context. Remove or soften those claims. '
             .'Never introduce a fact that is absent from the context. Keep the same three-sentence style and inline citations. '
             .'Return ONLY valid JSON with this exact shape: '

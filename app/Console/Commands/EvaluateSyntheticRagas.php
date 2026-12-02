@@ -15,6 +15,7 @@ class EvaluateSyntheticRagas extends Command
         {--report=storage/app/ragas/synthetic-ragas-report.json : RAGAS report output}
         {--generate-only : Only generate dataset; skip RAGAS evaluation}
         {--evaluate-only : Only run RAGAS evaluation on existing dataset}
+        {--no-pubmed : Omit PubMed retrieval from the prompt and contexts}
         {--python= : Python executable (default: auto-detect python3/python/py)}
         {--model= : Evaluator model for RAGAS (OpenAI-compatible)}
         {--base-url= : Evaluator base URL (OpenAI-compatible)}
@@ -27,10 +28,14 @@ class EvaluateSyntheticRagas extends Command
         $count = max(1, (int) $this->option('count'));
         $datasetPath = base_path($this->option('output'));
         $reportPath = base_path($this->option('report'));
+        $usePubmed = ! $this->option('no-pubmed') && (bool) config('services.ragas.use_pubmed', true);
 
         if (! $this->option('evaluate-only')) {
             $this->info("Generating {$count} synthetic cardiovascular cases...");
-            $generated = $this->generateDataset($ai, $count, (int) $this->option('seed'), $datasetPath);
+            if (! $usePubmed) {
+                $this->line('PubMed retrieval is disabled for this run (EMR + PhilHeart context only).');
+            }
+            $generated = $this->generateDataset($ai, $count, (int) $this->option('seed'), $datasetPath, $usePubmed);
             $this->info("Dataset written: {$datasetPath} ({$generated} samples)");
 
             if ($this->option('generate-only')) {
@@ -147,7 +152,7 @@ class EvaluateSyntheticRagas extends Command
         return self::SUCCESS;
     }
 
-    private function generateDataset(AiController $ai, int $count, int $seed, string $datasetPath): int
+    private function generateDataset(AiController $ai, int $count, int $seed, string $datasetPath, bool $usePubmed = true): int
     {
         File::ensureDirectoryExists(dirname($datasetPath));
         $handle = fopen($datasetPath, 'w');
@@ -163,10 +168,12 @@ class EvaluateSyntheticRagas extends Command
             $this->line("[{$n}/{$count}] Generating abstract for {$case['label']}...");
 
             $diagnosis = $case['diagnosis'];
-            $pubmed = $this->safeCall(fn () => $ai->fetchPubMedLiterature($diagnosis), '');
+            $pubmed = $usePubmed
+                ? $this->safeCall(fn () => $ai->fetchPubMedLiterature($diagnosis), '')
+                : '';
             $pha = $this->safeCall(fn () => $ai->retrieveRelevantGuidelines($diagnosis, 3), '');
 
-            $prompt = $this->buildPrompt($case['pseudonym'], $case['emr'], $pubmed, $pha);
+            $prompt = $this->buildPrompt($case['pseudonym'], $case['emr'], $pubmed, $pha, $usePubmed);
             $draft = $ai->callAiApi($prompt);
 
             if (str_contains($draft, 'error occurred')) {
@@ -192,7 +199,9 @@ class EvaluateSyntheticRagas extends Command
                 'case_id' => $case['id'],
                 'case_label' => $case['label'],
                 'diagnosis' => $diagnosis,
-                'user_input' => 'Write a concise 3-sentence clinical abstract using the retrieved EMR, PubMed and PhilHeart context.',
+                'user_input' => $usePubmed
+                    ? 'Write a concise 3-sentence clinical abstract using the retrieved EMR, PubMed and PhilHeart context.'
+                    : 'Write a concise 3-sentence clinical abstract using the retrieved EMR and PhilHeart context.',
                 'response' => $summary,
                 'draft_response' => $draft,
                 'retrieved_contexts' => $contexts,
@@ -207,15 +216,26 @@ class EvaluateSyntheticRagas extends Command
         return $generated;
     }
 
-    private function buildPrompt(string $pseudonym, array $anonymizedData, string $pubmedLiterature, string $phaContext): string
+    private function buildPrompt(string $pseudonym, array $anonymizedData, string $pubmedLiterature, string $phaContext, bool $usePubmed = true): string
     {
         $prompt = "You are an expert cardiologist practicing in the Philippines. Write a concise, 3-sentence clinical abstract for an anonymized patient identified as {$pseudonym}.\n\n";
         $prompt .= "PATIENT HISTORY (anonymized - PII has been masked):\n".json_encode($anonymizedData, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n\n";
-        $prompt .= "RELEVANT PubMed LITERATURE:\n".$pubmedLiterature."\n\n";
+
+        if ($usePubmed) {
+            $prompt .= "RELEVANT PubMed LITERATURE:\n".$pubmedLiterature."\n\n";
+        }
+
         $prompt .= "RELEVANT PHA GUIDELINE SECTIONS (CAD 2014 - top matches for this diagnosis):\n".$phaContext."\n\n";
-        $prompt .= 'Instructions: Write exactly three sentences. Ensure the abstract aligns with the provided Philippine Heart Association guidelines and PubMed literature. '
-            .'After every clinical claim, include an inline citation in parentheses, e.g. (EMR 2024-05), (PhilHeart CAD 2014), (PubMed: title/year). '
-            .'Every claim must have a citation. Do not use markdown asterisks.';
+
+        if ($usePubmed) {
+            $prompt .= 'Instructions: Write exactly three sentences. Ensure the abstract aligns with the provided Philippine Heart Association guidelines and PubMed literature. '
+                .'After every clinical claim, include an inline citation in parentheses, e.g. (EMR 2024-05), (PhilHeart CAD 2014), (PubMed: title/year). '
+                .'Every claim must have a citation. Do not use markdown asterisks.';
+        } else {
+            $prompt .= 'Instructions: Write exactly three sentences. Ensure the abstract aligns with the provided Philippine Heart Association guidelines. '
+                .'After every clinical claim, include an inline citation in parentheses, e.g. (EMR 2024-05), (PhilHeart CAD 2014). '
+                .'Every claim must have a citation. Do not cite PubMed or introduce literature claims. Do not use markdown asterisks.';
+        }
 
         return $prompt;
     }
