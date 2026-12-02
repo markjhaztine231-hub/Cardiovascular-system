@@ -67,8 +67,11 @@ return [
         'model' => env('RAGAS_EVALUATOR_MODEL'),
         // OpenAI-compatible endpoint; empty = OpenRouter.
         'base_url' => env('OPENAI_BASE_URL'),
-        // Include PubMed retrieval in synthetic RAGAS cases.
+        // Data sources for synthetic cases. RAGAS_CONTEXT_SOURCES wins when set
+        // (e.g. "emr" for an EMR-only run); otherwise the two booleans apply.
+        'context_sources' => env('RAGAS_CONTEXT_SOURCES'),
         'use_pubmed' => (bool) env('RAGAS_USE_PUBMED', true),
+        'use_guidelines' => (bool) env('RAGAS_USE_GUIDELINES', true),
     ],
 
     'paddle_ocr' => [

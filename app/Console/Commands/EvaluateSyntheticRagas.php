@@ -16,6 +16,7 @@ class EvaluateSyntheticRagas extends Command
         {--generate-only : Only generate dataset; skip RAGAS evaluation}
         {--evaluate-only : Only run RAGAS evaluation on existing dataset}
         {--no-pubmed : Omit PubMed retrieval from the prompt and contexts}
+        {--sources= : Comma-separated context sources: emr,pubmed,guidelines}
         {--python= : Python executable (default: auto-detect python3/python/py)}
         {--model= : Evaluator model for RAGAS (OpenAI-compatible)}
         {--base-url= : Evaluator base URL (OpenAI-compatible)}
@@ -28,14 +29,14 @@ class EvaluateSyntheticRagas extends Command
         $count = max(1, (int) $this->option('count'));
         $datasetPath = base_path($this->option('output'));
         $reportPath = base_path($this->option('report'));
-        $usePubmed = ! $this->option('no-pubmed') && (bool) config('services.ragas.use_pubmed', true);
+        $sources = $this->resolveSources();
+        $usePubmed = in_array('pubmed', $sources, true);
+        $useGuidelines = in_array('guidelines', $sources, true);
 
         if (! $this->option('evaluate-only')) {
             $this->info("Generating {$count} synthetic cardiovascular cases...");
-            if (! $usePubmed) {
-                $this->line('PubMed retrieval is disabled for this run (EMR + PhilHeart context only).');
-            }
-            $generated = $this->generateDataset($ai, $count, (int) $this->option('seed'), $datasetPath, $usePubmed);
+            $this->line('Context sources: '.implode(', ', $sources).'.');
+            $generated = $this->generateDataset($ai, $count, (int) $this->option('seed'), $datasetPath, $usePubmed, $useGuidelines);
             $this->info("Dataset written: {$datasetPath} ({$generated} samples)");
 
             if ($this->option('generate-only')) {
@@ -152,7 +153,7 @@ class EvaluateSyntheticRagas extends Command
         return self::SUCCESS;
     }
 
-    private function generateDataset(AiController $ai, int $count, int $seed, string $datasetPath, bool $usePubmed = true): int
+    private function generateDataset(AiController $ai, int $count, int $seed, string $datasetPath, bool $usePubmed = true, bool $useGuidelines = true): int
     {
         File::ensureDirectoryExists(dirname($datasetPath));
         $handle = fopen($datasetPath, 'w');
@@ -171,9 +172,11 @@ class EvaluateSyntheticRagas extends Command
             $pubmed = $usePubmed
                 ? $this->safeCall(fn () => $ai->fetchPubMedLiterature($diagnosis), '')
                 : '';
-            $pha = $this->safeCall(fn () => $ai->retrieveRelevantGuidelines($diagnosis, 3), '');
+            $pha = $useGuidelines
+                ? $this->safeCall(fn () => $ai->retrieveRelevantGuidelines($diagnosis, 3), '')
+                : '';
 
-            $prompt = $this->buildPrompt($case['pseudonym'], $case['emr'], $pubmed, $pha, $usePubmed);
+            $prompt = $this->buildPrompt($case['pseudonym'], $case['emr'], $pubmed, $pha, $usePubmed, $useGuidelines);
             $draft = $ai->callAiApi($prompt);
 
             if (str_contains($draft, 'error occurred')) {
@@ -196,20 +199,26 @@ class EvaluateSyntheticRagas extends Command
             foreach ($case['emr'] as $row) {
                 $contexts[] = json_encode($row, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
             }
-            if ($pubmed !== '') {
+            if ($usePubmed && $pubmed !== '') {
                 $contexts[] = "PubMed literature:\n{$pubmed}";
             }
-            if ($pha !== '') {
+            if ($useGuidelines && $pha !== '') {
                 $contexts[] = "PhilHeart guideline sections:\n{$pha}";
+            }
+
+            $sourceLabels = ['the retrieved EMR'];
+            if ($usePubmed) {
+                $sourceLabels[] = 'PubMed';
+            }
+            if ($useGuidelines) {
+                $sourceLabels[] = 'PhilHeart';
             }
 
             fwrite($handle, json_encode([
                 'case_id' => $case['id'],
                 'case_label' => $case['label'],
                 'diagnosis' => $diagnosis,
-                'user_input' => $usePubmed
-                    ? 'Write a concise 3-sentence clinical abstract using the retrieved EMR, PubMed and PhilHeart context.'
-                    : 'Write a concise 3-sentence clinical abstract using the retrieved EMR and PhilHeart context.',
+                'user_input' => 'Write a concise 3-sentence clinical abstract using '.implode(', ', $sourceLabels).' context.',
                 'response' => $summary,
                 'draft_response' => $draft,
                 'retrieved_contexts' => $contexts,
@@ -227,8 +236,14 @@ class EvaluateSyntheticRagas extends Command
         return $generated;
     }
 
-    private function buildPrompt(string $pseudonym, array $anonymizedData, string $pubmedLiterature, string $phaContext, bool $usePubmed = true): string
-    {
+    private function buildPrompt(
+        string $pseudonym,
+        array $anonymizedData,
+        string $pubmedLiterature,
+        string $phaContext,
+        bool $usePubmed = true,
+        bool $useGuidelines = true,
+    ): string {
         $prompt = "You are an expert cardiologist practicing in the Philippines. Write a concise, 3-sentence clinical abstract for an anonymized patient identified as {$pseudonym}.\n\n";
         $prompt .= "PATIENT HISTORY (anonymized - PII has been masked):\n".json_encode($anonymizedData, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n\n";
 
@@ -236,17 +251,30 @@ class EvaluateSyntheticRagas extends Command
             $prompt .= "RELEVANT PubMed LITERATURE:\n".$pubmedLiterature."\n\n";
         }
 
-        $prompt .= "RELEVANT PHA GUIDELINE SECTIONS (CAD 2014 - top matches for this diagnosis):\n".$phaContext."\n\n";
+        if ($useGuidelines) {
+            $prompt .= "RELEVANT PHA GUIDELINE SECTIONS (CAD 2014 - top matches for this diagnosis):\n".$phaContext."\n\n";
+        }
+
+        $prompt .= 'Instructions: Write exactly three sentences. ';
+
+        if ($useGuidelines) {
+            $prompt .= 'Ensure the abstract aligns with the provided Philippine Heart Association guidelines. ';
+        }
 
         if ($usePubmed) {
-            $prompt .= 'Instructions: Write exactly three sentences. Ensure the abstract aligns with the provided Philippine Heart Association guidelines and PubMed literature. '
-                .'After every clinical claim, include an inline citation in parentheses, e.g. (EMR 2024-05), (PhilHeart CAD 2014), (PubMed: title/year). '
-                .'Every claim must have a citation. Do not use markdown asterisks.';
-        } else {
-            $prompt .= 'Instructions: Write exactly three sentences. Ensure the abstract aligns with the provided Philippine Heart Association guidelines. '
-                .'After every clinical claim, include an inline citation in parentheses, e.g. (EMR 2024-05), (PhilHeart CAD 2014). '
-                .'Every claim must have a citation. Do not cite PubMed or introduce literature claims. Do not use markdown asterisks.';
+            $prompt .= 'Ensure the abstract aligns with the provided PubMed literature. ';
         }
+
+        $examples = ['(EMR 2024-05)'];
+        if ($useGuidelines) {
+            $examples[] = '(PhilHeart CAD 2014)';
+        }
+        if ($usePubmed) {
+            $examples[] = '(PubMed: title/year)';
+        }
+
+        $prompt .= 'After every clinical claim, include an inline citation in parentheses, e.g. '.implode(', ', $examples).'. '
+            .'Every claim must have a citation. Do not introduce claims from sources that are not provided. Do not use markdown asterisks.';
 
         return $prompt;
     }
@@ -389,6 +417,40 @@ class EvaluateSyntheticRagas extends Command
 
             return $default;
         }
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function resolveSources(): array
+    {
+        $valid = ['emr', 'pubmed', 'guidelines'];
+        $configured = $this->option('sources') ?: config('services.ragas.context_sources');
+
+        if (is_string($configured) && trim($configured) !== '') {
+            $sources = array_values(array_unique(array_filter(
+                array_map(fn (string $source) => strtolower(trim($source)), explode(',', $configured)),
+                fn (string $source) => in_array($source, $valid, true),
+            )));
+        } else {
+            $sources = ['emr'];
+            if ((bool) config('services.ragas.use_pubmed', true)) {
+                $sources[] = 'pubmed';
+            }
+            if ((bool) config('services.ragas.use_guidelines', true)) {
+                $sources[] = 'guidelines';
+            }
+        }
+
+        if ($this->option('no-pubmed')) {
+            $sources = array_values(array_filter($sources, fn (string $source) => $source !== 'pubmed'));
+        }
+
+        if (! in_array('emr', $sources, true)) {
+            array_unshift($sources, 'emr');
+        }
+
+        return $sources;
     }
 
     private function resolvePython(): ?string

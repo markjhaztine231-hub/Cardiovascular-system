@@ -31,6 +31,7 @@ class RunSyntheticRagasEvaluation implements ShouldQueue
         $threshold = (float) ($this->options['threshold'] ?? 0.7);
         $dataset = (string) ($this->options['output'] ?? 'storage/app/ragas/synthetic-dataset.jsonl');
         $report = (string) ($this->options['report'] ?? 'storage/app/ragas/synthetic-ragas-report.json');
+        $sources = (string) ($this->options['sources'] ?? '');
         $statusPath = base_path('storage/app/ragas/synthetic-status.json');
 
         $this->writeStatus($statusPath, [
@@ -38,6 +39,7 @@ class RunSyntheticRagasEvaluation implements ShouldQueue
             'count' => $count,
             'seed' => $seed,
             'threshold' => $threshold,
+            'sources' => $sources,
             'output' => $dataset,
             'report' => $report,
             'started_at' => now()->toIso8601String(),
@@ -66,6 +68,9 @@ class RunSyntheticRagasEvaluation implements ShouldQueue
         }
         if (! empty($this->options['base_url'])) {
             $cmd[] = '--base-url='.$this->options['base_url'];
+        }
+        if ($sources !== '') {
+            $cmd[] = '--sources='.$sources;
         }
 
         $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];

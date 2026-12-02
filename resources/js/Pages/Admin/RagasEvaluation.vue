@@ -39,6 +39,26 @@
                                     <p class="mt-1 text-[11px] text-gray-500">Deterministic synthetic case generation.</p>
                                 </div>
 
+                                <div>
+                                    <label class="mb-1.5 block text-[10px] font-extrabold tracking-widest text-gray-500 uppercase">Context sources</label>
+                                    <div class="grid gap-2 sm:grid-cols-3">
+                                        <label class="flex items-center gap-2 rounded-xl border border-gray-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-700">
+                                            <input v-model="form.sources" type="checkbox" value="emr" disabled class="h-4 w-4 rounded border-gray-300 text-indigo-600" />
+                                            <span>EMR</span>
+                                        </label>
+                                        <label class="flex items-center gap-2 rounded-xl border border-gray-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-700">
+                                            <input v-model="form.sources" type="checkbox" value="pubmed" class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500" />
+                                            <span>PubMed</span>
+                                        </label>
+                                        <label class="flex items-center gap-2 rounded-xl border border-gray-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-700">
+                                            <input v-model="form.sources" type="checkbox" value="guidelines" class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500" />
+                                            <span>PhilHeart</span>
+                                        </label>
+                                    </div>
+                                    <p class="mt-1 text-[11px] text-gray-500">EMR is always included. Uncheck PubMed and PhilHeart to evaluate EMR-only grounding.</p>
+                                    <p v-if="form.errors.sources" class="mt-1 text-xs font-bold text-red-500">{{ form.errors.sources }}</p>
+                                </div>
+
                                 <div v-if="flashSuccess" class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">
                                     {{ flashSuccess }}
                                 </div>
@@ -54,7 +74,7 @@
                                     <FlaskConical class="h-4 w-4" />
                                     <span v-if="status.status === 'running' || status.status === 'queued'">Evaluation runningâ€¦</span>
                                     <span v-else-if="form.processing">Queueingâ€¦</span>
-                                    <span v-else>Run 100-case RAGAS test</span>
+                                    <span v-else>Run {{ form.count }}-case RAGAS test</span>
                                 </button>
                             </form>
                         </AdminSectionCard>
@@ -88,6 +108,7 @@
                                         <p><span class="font-bold text-slate-500">Started:</span> {{ status.started_at || 'â€”' }}</p>
                                         <p><span class="font-bold text-slate-500">Finished:</span> {{ status.finished_at || 'â€”' }}</p>
                                         <p><span class="font-bold text-slate-500">Exit code:</span> {{ status.exit_code ?? 'â€”' }}</p>
+                                        <p class="sm:col-span-2"><span class="font-bold text-slate-500">Sources:</span> {{ status.sources || 'â€”' }}</p>
                                         <p class="sm:col-span-2"><span class="font-bold text-slate-500">Dataset:</span> {{ status.output }}</p>
                                         <p class="sm:col-span-2"><span class="font-bold text-slate-500">Report:</span> {{ status.report }}</p>
                                     </div>
@@ -129,7 +150,7 @@
 </template>
 
 <script setup lang="ts">
-import { useForm, usePage } from '@inertiajs/vue3';
+import { router, useForm, usePage } from '@inertiajs/vue3';
 import { FlaskConical } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import AdminHeader from '@/components/AdminHeader.vue';
@@ -142,6 +163,7 @@ type RagasStatus = {
     count?: number;
     threshold?: number;
     seed?: number;
+    sources?: string;
     output?: string;
     report?: string;
     queued_at?: string | null;
@@ -163,6 +185,7 @@ const form = useForm({
     count: props.ragas?.count ?? 100,
     threshold: props.ragas?.threshold ?? 0.7,
     seed: props.ragas?.seed ?? 20261130,
+    sources: (props.ragas?.sources ?? 'emr,pubmed,guidelines').split(',').filter(Boolean),
 });
 
 const statusClass = computed(() => {
@@ -190,9 +213,15 @@ async function refreshStatus() {
 }
 
 function runEvaluation() {
-    form.post('/admin/ragas-evaluation/run', {
+    router.post('/admin/ragas-evaluation/run', {
+        count: form.count,
+        threshold: form.threshold,
+        seed: form.seed,
+        sources: form.sources,
+    }, {
         preserveScroll: true,
         onSuccess: () => { void refreshStatus(); },
+        onError: () => {},
     });
 }
 

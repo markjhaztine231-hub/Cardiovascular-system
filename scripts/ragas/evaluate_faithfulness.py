@@ -169,6 +169,8 @@ async def evaluate(args: argparse.Namespace) -> Dict[str, Any]:
             results.append(
                 {
                     "soap_note_id": sample.get("soap_note_id"),
+                    "case_id": sample.get("case_id"),
+                    "case_label": sample.get("case_label"),
                     "sample": index,
                     "faithfulness": None,
                     "error": (error or "unknown error")[:300],
@@ -181,6 +183,8 @@ async def evaluate(args: argparse.Namespace) -> Dict[str, Any]:
         results.append(
             {
                 "soap_note_id": sample.get("soap_note_id"),
+                "case_id": sample.get("case_id"),
+                "case_label": sample.get("case_label"),
                 "sample": index,
                 "faithfulness": round(score, 4),
             }

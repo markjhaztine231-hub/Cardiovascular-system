@@ -694,7 +694,14 @@ class AdminController extends Controller
             'count' => ['required', 'integer', 'min:1', 'max:200'],
             'threshold' => ['required', 'numeric', 'min:0', 'max:1'],
             'seed' => ['nullable', 'integer'],
+            'sources' => ['nullable', 'array'],
+            'sources.*' => ['string', Rule::in(['emr', 'pubmed', 'guidelines'])],
         ]);
+
+        $sources = array_values(array_unique($validated['sources'] ?? ['emr', 'pubmed', 'guidelines']));
+        if (! in_array('emr', $sources, true)) {
+            array_unshift($sources, 'emr');
+        }
 
         $statusPath = base_path('storage/app/ragas/synthetic-status.json');
         $status = $this->ragasStatus();
@@ -706,6 +713,7 @@ class AdminController extends Controller
             'count' => (int) $validated['count'],
             'threshold' => (float) $validated['threshold'],
             'seed' => (int) ($validated['seed'] ?? 20261130),
+            'sources' => implode(',', $sources),
             'output' => 'storage/app/ragas/synthetic-dataset.jsonl',
             'report' => 'storage/app/ragas/synthetic-ragas-report.json',
         ];
@@ -724,7 +732,7 @@ class AdminController extends Controller
 
         AuditLog::create([
             'user_id' => Auth::id(),
-            'action' => 'Queued synthetic RAGAS evaluation (count='.$payload['count'].', threshold='.$payload['threshold'].')',
+            'action' => 'Queued synthetic RAGAS evaluation (count='.$payload['count'].', threshold='.$payload['threshold'].', sources='.$payload['sources'].')',
         ]);
 
         return back()->with('success', 'RAGAS evaluation queued. Refresh in a moment for status.');
@@ -752,6 +760,7 @@ class AdminController extends Controller
             'count' => 100,
             'threshold' => 0.7,
             'seed' => 20261130,
+            'sources' => 'emr,pubmed,guidelines',
             'output' => 'storage/app/ragas/synthetic-dataset.jsonl',
             'report' => 'storage/app/ragas/synthetic-ragas-report.json',
             'queued_at' => null,

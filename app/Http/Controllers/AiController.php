@@ -570,7 +570,7 @@ class AiController extends Controller
         $prompt = "You are a clinical fact-checker using the critic-guided correction pattern from RAG-Critic.\n\n"
             ."DRAFT ABSTRACT:\n{$draft}\n\n"
             ."PATIENT EMR CONTEXT (anonymized):\n".json_encode($anonymizedData, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n\n"
-            ."PHILHEART GUIDELINE CONTEXT:\n{$phaContext}\n\n"
+            .($phaContext !== '' ? "PHILHEART GUIDELINE CONTEXT:\n{$phaContext}\n\n" : '')
             .($pubmedLiterature !== '' ? "PUBMED CONTEXT:\n{$pubmedLiterature}\n\n" : '')
             .'Task: Identify claims in the draft that are not supported by the context. Remove or soften those claims. '
             .'Never introduce a fact that is absent from the context. Keep the same three-sentence style and inline citations. '
