@@ -427,7 +427,7 @@ class EvaluateSyntheticRagas extends Command
             return null;
         }
 
-        foreach (['OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'DEEPSEEK_API_KEY', 'OPENAI_BASE_URL', 'RAGAS_EVALUATOR_MODEL'] as $key) {
+        foreach (['OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'DEEPSEEK_API_KEY', 'OPENAI_BASE_URL', 'RAGAS_EVALUATOR_MODEL', 'RAGAS_EVALUATOR_MAX_TOKENS'] as $key) {
             $value = $_SERVER[$key] ?? $_ENV[$key] ?? getenv($key);
             if (! is_string($value) || $value === '') {
                 $value = env($key);
