@@ -108,8 +108,12 @@ def resolve_provider(args: argparse.Namespace) -> tuple[str, str, str]:
 async def evaluate(args: argparse.Namespace) -> Dict[str, Any]:
     api_key, base_url, model = resolve_provider(args)
 
+    # Ragas defaults to max_tokens=1024, which truncates the structured
+    # statement/verdict output for long abstracts (IncompleteOutputException).
+    max_tokens = int(os.getenv("RAGAS_EVALUATOR_MAX_TOKENS", "4096"))
+
     client = AsyncOpenAI(api_key=api_key, base_url=base_url)
-    llm = llm_factory(model, client=client)
+    llm = llm_factory(model, client=client, temperature=0, max_tokens=max_tokens)
     scorer = Faithfulness(llm=llm)
 
     samples = load_samples(Path(args.input))
